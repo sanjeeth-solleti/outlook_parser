@@ -4391,15 +4391,10 @@ class OutlookForensicEngine:
         # 8. Build Embedded Forensic Dataset for Standalone Outlook UI Viewer
         # Strip redundant raw body_html & body_rtf from viewer JSON (full raw bodies are already saved in CSV)
         # to cut HTML report size & browser load time by ~50% on large OST/PST mailboxes.
-        viewer_mail_chains = []
         for c in self.mail_chains:
-            c_copy = dict(c)
-            c_msgs = []
             for m in c.get("messages", []):
-                m_copy = {k: v for k, v in m.items() if k not in ("body_html", "body_rtf")}
-                c_msgs.append(m_copy)
-            c_copy["messages"] = c_msgs
-            viewer_mail_chains.append(c_copy)
+                m.pop("body_html", None)
+                m.pop("body_rtf", None)
 
         export_data = {
             "stats": {
@@ -4420,7 +4415,7 @@ class OutlookForensicEngine:
                 "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             },
             "folders": folders_summary,
-            "mail_chains": viewer_mail_chains,
+            "mail_chains": self.mail_chains,
             "attachments": self.attachments_catalog,
             "meetings": self.clean_meetings,
             "contacts": unique_contacts,
@@ -4428,21 +4423,27 @@ class OutlookForensicEngine:
         }
         parsing_status["stats"] = export_data["stats"]
 
-        embedded_json = json.dumps(
-            export_data,
-            default=lambda o: None if getattr(o, "__class__", None) and o.__class__.__name__ in ("Undefined", "Null") else str(o),
-            ensure_ascii=False
-        )
-        # Escape '</script>' inside JSON string payloads so it never prematurely closes the HTML <script> tag
-        embedded_json_safe = embedded_json.replace("</script>", "<\\/script>").replace("</SCRIPT>", "<\\/SCRIPT>")
-
-        viewer_html = VIEWER_TEMPLATE_HTML.replace(
-            "/*__OUTLOOK_FORENSIC_DATA_PLACEHOLDER__*/",
-            f"window.OUTLOOK_FORENSIC_DATA = {embedded_json_safe};"
-        )
         viewer_dest = os.path.join(self.case_dir, "Outlook_Forensic_Viewer.html")
+        viewer_html_parts = VIEWER_TEMPLATE_HTML.split("/*__OUTLOOK_FORENSIC_DATA_PLACEHOLDER__*/")
+        
+        class ScriptEscapingWriter:
+            def __init__(self, fp):
+                self.fp = fp
+            def write(self, s):
+                self.fp.write(s.replace("</script>", "<\\/script>").replace("</SCRIPT>", "<\\/SCRIPT>"))
+
         with open(viewer_dest, "w", encoding="utf-8") as f:
-            f.write(viewer_html)
+            f.write(viewer_html_parts[0])
+            f.write("window.OUTLOOK_FORENSIC_DATA = ")
+            json.dump(
+                export_data,
+                ScriptEscapingWriter(f),
+                default=lambda o: None if getattr(o, "__class__", None) and o.__class__.__name__ in ("Undefined", "Null") else str(o),
+                ensure_ascii=False
+            )
+            f.write(";\n")
+            if len(viewer_html_parts) > 1:
+                f.write(viewer_html_parts[1])
 
         # 9. Generate Case Audit Report Text
         audit_txt = f"""MICROSOFT OUTLOOK FORENSIC CASE REPORT
